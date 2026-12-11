@@ -3,7 +3,7 @@ extends Node2D
 const COLS := 8
 const ROWS := 8
 const TILE_SIZE := 60
-const GAP := 5
+const GAP := 4
 const COLORS := [
 	Color("#ef4444"),
 	Color("#3b82f6"),
@@ -13,6 +13,7 @@ const COLORS := [
 ]
 
 enum Booster { NONE, ROCKET_H, ROCKET_V, BOMB, DISCO }
+enum Tool { NONE, HAMMER, ROW, COL }
 
 var grid := []
 var board_offset := Vector2.ZERO
@@ -21,94 +22,446 @@ var selected_cell := Vector2i(-1, -1)
 var is_busy := false
 var game_over := false
 
+var current_level := 1
 var score := 0
 var moves_left := 22
-var crates_left := 0
+var obstacles_left := 0
+var combo_chain := 0
 
-var score_label: Label
+var active_tool: int = Tool.NONE
+var tool_counts := { Tool.HAMMER: 3, Tool.ROW: 2, Tool.COL: 2 }
+var shuffle_count := 2
+
 var moves_label: Label
 var goal_label: Label
+var level_label: Label
+var tool_hint_label: Label
+var tool_buttons := {}
+var shuffle_badge: Label
 var popup_panel: Panel
 var popup_title: Label
+var popup_btn: Button
+var _alpha_shader: Shader = null
+
+var sfx_player: AudioStreamPlayer
+var sfx_playback: AudioStreamGeneratorPlayback
 
 func _ready() -> void:
 	randomize()
-	var total_w := COLS * (TILE_SIZE + GAP) - GAP
-	var total_h := ROWS * (TILE_SIZE + GAP) - GAP
-	var vp := get_viewport_rect().size
-	board_offset = Vector2((vp.x - total_w) * 0.5, (vp.y - total_h) * 0.5 + 55)
+	_load_progress()
+	_setup_audio()
+	var total_w: float = COLS * (TILE_SIZE + GAP) - GAP
+	var total_h: float = ROWS * (TILE_SIZE + GAP) - GAP
+	var vp: Vector2 = get_viewport_rect().size
+	board_offset = Vector2((vp.x - total_w) * 0.5, (vp.y - total_h) * 0.5 + 25)
 
 	_setup_ui()
 	_start_level()
 
+func _load_progress() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load("user://save.cfg") == OK:
+		current_level = cfg.get_value("progress", "level", 1)
+
+func _save_progress() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("progress", "level", current_level)
+	cfg.save("user://save.cfg")
+
+func _setup_audio() -> void:
+	sfx_player = AudioStreamPlayer.new()
+	var gen := AudioStreamGenerator.new()
+	gen.mix_rate = 22050.0
+	gen.buffer_length = 0.25
+	sfx_player.stream = gen
+	sfx_player.volume_db = -6.0
+	add_child(sfx_player)
+	sfx_player.play()
+	sfx_playback = sfx_player.get_stream_playback()
+
+func _play_sfx(kind: String, pitch_step: int = 0) -> void:
+	if sfx_playback == null:
+		return
+	var rate: float = 22050.0
+	var frames_avail: int = sfx_playback.get_frames_available()
+	if frames_avail <= 0:
+		return
+	var dur: float = 0.14 if kind == "boom" else (0.28 if kind == "win" else 0.09)
+	var count: int = min(frames_avail, int(rate * dur))
+	var phase: float = 0.0
+	for i in range(count):
+		var t: float = float(i) / float(count)
+		var env: float = (1.0 - t) * (1.0 - t)
+		var sample: float = 0.0
+		if kind == "swap":
+			var freq: float = lerp(320.0, 520.0, t)
+			phase += freq / rate
+			sample = sin(phase * TAU) * env * 0.35
+		elif kind == "match":
+			var base_f: float = 440.0 * pow(1.12, min(pitch_step, 8))
+			phase += base_f / rate
+			sample = (sin(phase * TAU) + 0.3 * sin(phase * TAU * 2.0)) * env * 0.4
+		elif kind == "boom":
+			var freq: float = lerp(140.0, 38.0, t)
+			phase += freq / rate
+			var noise: float = randf_range(-1.0, 1.0) * 0.45
+			sample = (sin(phase * TAU) * 0.7 + noise) * env * 0.75
+		elif kind == "win":
+			var note: float = 523.25 if t < 0.33 else (659.25 if t < 0.66 else 783.99)
+			phase += note / rate
+			sample = sin(phase * TAU) * (1.0 - t * 0.5) * 0.45
+		sfx_playback.push_frame(Vector2(sample, sample))
+
+func _shake_screen(strength: float = 8.0) -> void:
+	var orig := position
+	var tw := create_tween()
+	for i in range(5):
+		var offset := Vector2(randf_range(-strength, strength), randf_range(-strength, strength))
+		tw.tween_property(self, "position", orig + offset, 0.03)
+	tw.tween_property(self, "position", orig, 0.03)
+
+func _spawn_burst(pos: Vector2, col: Color, amount: int = 8) -> void:
+	for i in range(amount):
+		var p := ColorRect.new()
+		p.size = Vector2(8, 8)
+		p.position = pos + Vector2(TILE_SIZE * 0.5 - 4, TILE_SIZE * 0.5 - 4)
+		p.color = col
+		p.z_index = 15
+		p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(p)
+		var angle: float = randf() * TAU
+		var dist: float = randf_range(28.0, 75.0)
+		var target: Vector2 = p.position + Vector2(cos(angle), sin(angle)) * dist
+		var tw := create_tween().set_parallel(true)
+		tw.tween_property(p, "position", target, 0.32).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_property(p, "scale", Vector2.ZERO, 0.32)
+		tw.tween_property(p, "rotation", randf_range(-4.0, 4.0), 0.32)
+		tw.chain().tween_callback(p.queue_free)
+
 func _setup_ui() -> void:
+	var vp: Vector2 = get_viewport_rect().size
 	var bg := ColorRect.new()
-	bg.color = Color("#0f172a")
-	bg.size = get_viewport_rect().size
+	bg.color = Color("#090f1e")
+	bg.size = vp
 	add_child(bg)
 
-	var board_bg := ColorRect.new()
-	board_bg.color = Color("#1e293b")
-	board_bg.position = board_offset - Vector2(10, 10)
-	board_bg.size = Vector2(COLS * (TILE_SIZE + GAP) - GAP + 20, ROWS * (TILE_SIZE + GAP) - GAP + 20)
-	add_child(board_bg)
+	# Атмосферный фон мастерской / дворца (поддерживает картинку bg.png или рисует техно-ангар)
+	if ResourceLoader.exists("res://bg.png"):
+		var bg_tex := TextureRect.new()
+		bg_tex.texture = load("res://bg.png")
+		bg_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		bg_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		bg_tex.size = vp
+		bg_tex.modulate = Color(0.85, 0.88, 1.0, 0.9)
+		add_child(bg_tex)
+	else:
+		# Архитектурный фон в стиле Royal Match (золотые арки, колонны и тёплый свет)
+		var arch := Panel.new()
+		arch.size = Vector2(vp.x - 24, vp.y - 24)
+		arch.position = Vector2(12, 12)
+		var arch_st := StyleBoxFlat.new()
+		arch_st.bg_color = Color("#111c33")
+		arch_st.set_corner_radius_all(36)
+		arch_st.set_border_width_all(3)
+		arch_st.border_color = Color("#b45309")
+		arch.add_theme_stylebox_override("panel", arch_st)
+		add_child(arch)
 
-	var hud := Panel.new()
-	hud.position = Vector2(board_offset.x - 10, board_offset.y - 115)
-	hud.size = Vector2(COLS * (TILE_SIZE + GAP) - GAP + 20, 92)
-	var hud_style := StyleBoxFlat.new()
-	hud_style.bg_color = Color("#1e293b")
-	hud_style.set_corner_radius_all(14)
-	hud.add_theme_stylebox_override("panel", hud_style)
-	add_child(hud)
+		for col_x in [22.0, vp.x - 58.0]:
+			var pillar := ColorRect.new()
+			pillar.position = Vector2(col_x, 0)
+			pillar.size = Vector2(36, vp.y)
+			pillar.color = Color(0.96, 0.62, 0.04, 0.10)
+			add_child(pillar)
 
-	moves_label = Label.new()
-	moves_label.position = Vector2(16, 12)
-	moves_label.add_theme_font_size_override("font_size", 22)
-	moves_label.add_theme_color_override("font_color", Color("#38bdf8"))
-	hud.add_child(moves_label)
+		var glow := Panel.new()
+		glow.size = Vector2(460, 460)
+		glow.position = Vector2((vp.x - 460) * 0.5, 40)
+		var glow_st := StyleBoxFlat.new()
+		glow_st.bg_color = Color(0.22, 0.52, 0.96, 0.14)
+		glow_st.set_corner_radius_all(230)
+		glow.add_theme_stylebox_override("panel", glow_st)
+		add_child(glow)
 
+		# Плавающие золотые искорки энергии на фоне
+		for i in range(14):
+			var orb := ColorRect.new()
+			orb.size = Vector2(6, 6)
+			orb.position = Vector2(randf_range(30, vp.x - 30), randf_range(40, vp.y - 40))
+			orb.color = Color(0.98, 0.80, 0.20, 0.28)
+			add_child(orb)
+			var tw := create_tween().set_loops()
+			tw.tween_property(orb, "position:y", orb.position.y - randf_range(25, 55), randf_range(2.2, 3.8)).set_trans(Tween.TRANS_SINE)
+			tw.tween_property(orb, "position:y", orb.position.y, randf_range(2.2, 3.8)).set_trans(Tween.TRANS_SINE)
+
+	var board_w: float = COLS * (TILE_SIZE + GAP) - GAP
+	var board_h: float = ROWS * (TILE_SIZE + GAP) - GAP
+	var board_frame := Panel.new()
+	board_frame.position = board_offset - Vector2(10, 10)
+	board_frame.size = Vector2(board_w + 20, board_h + 20)
+	var frame_style := StyleBoxFlat.new()
+	frame_style.bg_color = Color("#cbd5e1")
+	frame_style.set_corner_radius_all(16)
+	frame_style.set_border_width_all(4)
+	frame_style.border_color = Color("#f59e0b")
+	frame_style.shadow_color = Color(0, 0, 0, 0.55)
+	frame_style.shadow_size = 12
+	board_frame.add_theme_stylebox_override("panel", frame_style)
+	add_child(board_frame)
+
+	for x in range(COLS):
+		for y in range(ROWS):
+			var cell_bg := ColorRect.new()
+			cell_bg.size = Vector2(TILE_SIZE, TILE_SIZE)
+			cell_bg.position = _cell_to_pos(x, y)
+			cell_bg.color = Color("#e2e8f0") if (x + y) % 2 == 0 else Color("#d8e1eb")
+			add_child(cell_bg)
+
+	var hud_y: float = board_offset.y - 145
+	_create_hud_card(Vector2(18, hud_y), Vector2(155, 118), "ЦЕЛЬ", Color("#3b82f6"))
 	goal_label = Label.new()
-	goal_label.position = Vector2(16, 48)
-	goal_label.add_theme_font_size_override("font_size", 22)
-	goal_label.add_theme_color_override("font_color", Color("#fbbf24"))
-	hud.add_child(goal_label)
+	goal_label.position = Vector2(18, hud_y + 42)
+	goal_label.size = Vector2(155, 68)
+	goal_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	goal_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	goal_label.add_theme_font_size_override("font_size", 32)
+	goal_label.add_theme_color_override("font_color", Color("#1e293b"))
+	add_child(goal_label)
 
-	score_label = Label.new()
-	score_label.position = Vector2(hud.size.x - 180, 12)
-	score_label.size = Vector2(164, 34)
-	score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	score_label.add_theme_font_size_override("font_size", 20)
-	hud.add_child(score_label)
+	var medal := Panel.new()
+	medal.size = Vector2(132, 132)
+	medal.position = Vector2((vp.x - 132) * 0.5, hud_y - 8)
+	var medal_style := StyleBoxFlat.new()
+	medal_style.bg_color = Color("#1e293b")
+	medal_style.set_corner_radius_all(66)
+	medal_style.set_border_width_all(5)
+	medal_style.border_color = Color("#fbbf24")
+	medal.add_theme_stylebox_override("panel", medal_style)
+	add_child(medal)
+
+	if ResourceLoader.exists("res://1.png"):
+		var tex_rect := TextureRect.new()
+		var atlas := AtlasTexture.new()
+		atlas.atlas = load("res://1.png")
+		atlas.region = Rect2(200, 260, 320, 320)
+		tex_rect.texture = atlas
+		tex_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tex_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		tex_rect.size = Vector2(104, 104)
+		tex_rect.position = Vector2(14, 10)
+		medal.add_child(tex_rect)
+
+	var lvl_badge := Panel.new()
+	lvl_badge.size = Vector2(116, 30)
+	lvl_badge.position = Vector2(8, 104)
+	var badge_st := StyleBoxFlat.new()
+	badge_st.bg_color = Color("#b45309")
+	badge_st.set_corner_radius_all(12)
+	badge_st.set_border_width_all(2)
+	badge_st.border_color = Color("#fde047")
+	lvl_badge.add_theme_stylebox_override("panel", badge_st)
+	medal.add_child(lvl_badge)
+
+	level_label = Label.new()
+	level_label.size = lvl_badge.size
+	level_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	level_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	level_label.add_theme_font_size_override("font_size", 16)
+	lvl_badge.add_child(level_label)
+
+	_create_hud_card(Vector2(vp.x - 173, hud_y), Vector2(155, 118), "ХОДЫ", Color("#10b981"))
+	moves_label = Label.new()
+	moves_label.position = Vector2(vp.x - 173, hud_y + 40)
+	moves_label.size = Vector2(155, 72)
+	moves_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	moves_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	moves_label.add_theme_font_size_override("font_size", 44)
+	moves_label.add_theme_color_override("font_color", Color("#0f172a"))
+	moves_label.add_theme_color_override("font_outline_color", Color("#fbbf24"))
+	moves_label.add_theme_constant_override("outline_size", 4)
+	add_child(moves_label)
+
+	tool_hint_label = Label.new()
+	tool_hint_label.size = Vector2(vp.x, 32)
+	tool_hint_label.position = Vector2(0, board_offset.y + board_h + 18)
+	tool_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	tool_hint_label.add_theme_font_size_override("font_size", 18)
+	tool_hint_label.add_theme_color_override("font_color", Color("#fde047"))
+	tool_hint_label.visible = false
+	add_child(tool_hint_label)
+
+	var bar_y: float = board_offset.y + board_h + 56
+	_create_tool_button(Vector2(24, bar_y), "🔨", Tool.HAMMER, tool_counts[Tool.HAMMER])
+	_create_tool_button(Vector2(126, bar_y), "↔", Tool.ROW, tool_counts[Tool.ROW])
+	_create_tool_button(Vector2(228, bar_y), "↕", Tool.COL, tool_counts[Tool.COL])
+	_create_shuffle_button(Vector2(330, bar_y))
+	_create_menu_button(Vector2(436, bar_y))
 
 	popup_panel = Panel.new()
-	popup_panel.size = Vector2(360, 220)
-	popup_panel.position = (get_viewport_rect().size - popup_panel.size) * 0.5
-	popup_panel.z_index = 20
+	popup_panel.size = Vector2(380, 240)
+	popup_panel.position = (vp - popup_panel.size) * 0.5
+	popup_panel.z_index = 30
 	popup_panel.visible = false
 	var pop_style := StyleBoxFlat.new()
 	pop_style.bg_color = Color("#0f172a")
-	pop_style.set_border_width_all(3)
+	pop_style.set_border_width_all(4)
 	pop_style.border_color = Color("#fbbf24")
-	pop_style.set_corner_radius_all(18)
+	pop_style.set_corner_radius_all(22)
 	popup_panel.add_theme_stylebox_override("panel", pop_style)
 	add_child(popup_panel)
 
 	popup_title = Label.new()
-	popup_title.size = Vector2(360, 100)
-	popup_title.position = Vector2(0, 20)
+	popup_title.size = Vector2(380, 115)
+	popup_title.position = Vector2(0, 18)
 	popup_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	popup_title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	popup_title.add_theme_font_size_override("font_size", 28)
 	popup_panel.add_child(popup_title)
 
-	var btn_restart := Button.new()
-	btn_restart.text = "🔄 Играть снова"
-	btn_restart.size = Vector2(220, 52)
-	btn_restart.position = Vector2(70, 135)
-	btn_restart.add_theme_font_size_override("font_size", 20)
-	btn_restart.pressed.connect(_start_level)
-	popup_panel.add_child(btn_restart)
+	popup_btn = Button.new()
+	popup_btn.size = Vector2(260, 56)
+	popup_btn.position = Vector2(60, 150)
+	popup_btn.add_theme_font_size_override("font_size", 22)
+	popup_btn.pressed.connect(_on_popup_btn_pressed)
+	popup_panel.add_child(popup_btn)
+
+func _create_hud_card(pos: Vector2, sz: Vector2, title_text: String, header_col: Color) -> void:
+	var card := Panel.new()
+	card.position = pos
+	card.size = sz
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color("#fef3c7")
+	st.set_corner_radius_all(18)
+	st.set_border_width_all(3)
+	st.border_color = Color("#f59e0b")
+	card.add_theme_stylebox_override("panel", st)
+	add_child(card)
+
+	var header := Panel.new()
+	header.size = Vector2(sz.x, 36)
+	var h_st := StyleBoxFlat.new()
+	h_st.bg_color = header_col
+	h_st.corner_radius_top_left = 15
+	h_st.corner_radius_top_right = 15
+	header.add_theme_stylebox_override("panel", h_st)
+	card.add_child(header)
+
+	var lbl := Label.new()
+	lbl.size = header.size
+	lbl.text = title_text
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lbl.add_theme_font_size_override("font_size", 18)
+	lbl.add_theme_color_override("font_outline_color", Color("#0f172a"))
+	lbl.add_theme_constant_override("outline_size", 4)
+	header.add_child(lbl)
+
+func _make_tool_sprite(col: int, row: int) -> TextureRect:
+	var tex: Texture2D = load("res://tools.png")
+	var w: float = float(tex.get_width()) * 0.5
+	var h: float = float(tex.get_height()) * 0.5
+	var tex_rect := TextureRect.new()
+	var atlas := AtlasTexture.new()
+	atlas.atlas = tex
+	atlas.region = Rect2(col * w, row * h, w, h)
+	tex_rect.texture = atlas
+	tex_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tex_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	tex_rect.size = Vector2(56, 56)
+	tex_rect.position = Vector2(13, 13)
+	tex_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tex_rect.material = _get_black_key_material()
+	return tex_rect
+
+func _create_tool_button(pos: Vector2, icon_text: String, tool_id: int, count: int) -> void:
+	var btn := Button.new()
+	btn.position = pos
+	btn.size = Vector2(82, 82)
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color("#1e293b")
+	st.set_corner_radius_all(41)
+	st.set_border_width_all(4)
+	st.border_color = Color("#f59e0b")
+	btn.add_theme_stylebox_override("normal", st)
+	btn.add_theme_stylebox_override("hover", st)
+	btn.pressed.connect(func(): _select_tool(tool_id))
+	add_child(btn)
+
+	if ResourceLoader.exists("res://tools.png"):
+		var col: int = 0 if tool_id == Tool.HAMMER or tool_id == Tool.COL else 1
+		var row: int = 0 if tool_id == Tool.HAMMER or tool_id == Tool.ROW else 1
+		btn.add_child(_make_tool_sprite(col, row))
+	else:
+		btn.text = icon_text
+		btn.add_theme_font_size_override("font_size", 34)
+
+	var badge := Label.new()
+	badge.size = Vector2(30, 30)
+	badge.position = Vector2(54, 54)
+	badge.text = str(count)
+	badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	badge.add_theme_font_size_override("font_size", 16)
+	var b_st := StyleBoxFlat.new()
+	b_st.bg_color = Color("#ef4444")
+	b_st.set_corner_radius_all(15)
+	badge.add_theme_stylebox_override("normal", b_st)
+	btn.add_child(badge)
+
+	tool_buttons[tool_id] = { "btn": btn, "badge": badge }
+
+func _create_shuffle_button(pos: Vector2) -> void:
+	var btn := Button.new()
+	btn.position = pos
+	btn.size = Vector2(82, 82)
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color("#1e293b")
+	st.set_corner_radius_all(41)
+	st.set_border_width_all(4)
+	st.border_color = Color("#f59e0b")
+	btn.add_theme_stylebox_override("normal", st)
+	btn.pressed.connect(_use_shuffle)
+	add_child(btn)
+
+	if ResourceLoader.exists("res://tools.png"):
+		btn.add_child(_make_tool_sprite(1, 1))
+	else:
+		btn.text = "🔀"
+		btn.add_theme_font_size_override("font_size", 34)
+
+	shuffle_badge = Label.new()
+	shuffle_badge.size = Vector2(30, 30)
+	shuffle_badge.position = Vector2(54, 54)
+	shuffle_badge.text = str(shuffle_count)
+	shuffle_badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	shuffle_badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	shuffle_badge.add_theme_font_size_override("font_size", 16)
+	var b_st := StyleBoxFlat.new()
+	b_st.bg_color = Color("#ef4444")
+	b_st.set_corner_radius_all(15)
+	shuffle_badge.add_theme_stylebox_override("normal", b_st)
+	btn.add_child(shuffle_badge)
+
+func _create_menu_button(pos: Vector2) -> void:
+	var btn := Button.new()
+	btn.position = pos
+	btn.size = Vector2(82, 82)
+	btn.text = "⚙️"
+	btn.add_theme_font_size_override("font_size", 34)
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color("#2563eb")
+	st.set_corner_radius_all(41)
+	st.set_border_width_all(4)
+	st.border_color = Color("#fbbf24")
+	btn.add_theme_stylebox_override("normal", st)
+	btn.pressed.connect(func():
+		if ResourceLoader.exists("res://main_menu.tscn"):
+			get_tree().change_scene_to_file("res://main_menu.tscn")
+		else:
+			_start_level()
+	)
+	add_child(btn)
+
 func _start_level() -> void:
 	for x in range(grid.size()):
 		for y in range(grid[x].size()):
@@ -116,30 +469,60 @@ func _start_level() -> void:
 				grid[x][y].node.queue_free()
 
 	score = 0
-	moves_left = 22
-	crates_left = 0
+	obstacles_left = 0
+	combo_chain = 0
 	game_over = false
 	is_busy = false
+	active_tool = Tool.NONE
+	tool_hint_label.visible = false
 	popup_panel.visible = false
+
+	moves_left = 22 if current_level == 1 else (25 if current_level == 2 else 28)
 
 	grid.resize(COLS)
 	for x in range(COLS):
 		grid[x] = []
 		grid[x].resize(ROWS)
 		for y in range(ROWS):
-			if y == 3 or y == 4:
-				grid[x][y] = _create_crate(x, y)
-				crates_left += 1
+			var layout_type: int = ((current_level - 1) % 4) + 1
+			if layout_type == 1:
+				if y == 3 or y == 4:
+					grid[x][y] = _create_crate(x, y, 1)
+					obstacles_left += 1
+				else:
+					grid[x][y] = _create_piece(x, y, _pick_safe_color(x, y), Booster.NONE, -3, false)
+			elif layout_type == 2:
+				if (y == 3 or y == 4) and (x >= 1 and x <= 6):
+					var hp: int = 2 if (x == 3 or x == 4) else 1
+					grid[x][y] = _create_crate(x, y, hp)
+					obstacles_left += hp
+				else:
+					grid[x][y] = _create_piece(x, y, _pick_safe_color(x, y), Booster.NONE, -3, false)
+			elif layout_type == 3:
+				if (x == 0 or x == 7) and (y >= 2 and y <= 5):
+					grid[x][y] = _create_crate(x, y, 1)
+					obstacles_left += 1
+				else:
+					var iced: bool = (y == 3 or y == 4) and (x >= 2 and x <= 5)
+					if iced:
+						obstacles_left += 1
+					grid[x][y] = _create_piece(x, y, _pick_safe_color(x, y), Booster.NONE, -3, iced)
 			else:
-				var c := _pick_safe_color(x, y)
-				grid[x][y] = _create_piece(x, y, c, Booster.NONE, -3)
+				if (x >= 2 and x <= 5) and (y == 3 or y == 4):
+					grid[x][y] = _create_crate(x, y, 2)
+					obstacles_left += 2
+				else:
+					var iced: bool = (y == 2 or y == 5) and (x >= 2 and x <= 5)
+					if iced:
+						obstacles_left += 1
+					grid[x][y] = _create_piece(x, y, _pick_safe_color(x, y), Booster.NONE, -3, iced)
 
 	_update_hud()
 
 func _update_hud() -> void:
-	moves_label.text = "Ходы: " + str(moves_left)
-	goal_label.text = "Цель: 📦 × " + str(crates_left)
-	score_label.text = "Очки: " + str(score)
+	moves_label.text = str(moves_left)
+	goal_label.text = "📦 " + str(obstacles_left)
+	level_label.text = "УРОВЕНЬ " + str(current_level)
 
 func _pick_safe_color(x: int, y: int) -> int:
 	var candidates := range(COLORS.size())
@@ -160,46 +543,92 @@ func _cell_to_pos(x: int, y: int) -> Vector2:
 	return board_offset + Vector2(x * (TILE_SIZE + GAP), y * (TILE_SIZE + GAP))
 
 func _pos_to_cell(pos: Vector2) -> Vector2i:
-	var local := pos - board_offset
-	var cx := int(floor(local.x / (TILE_SIZE + GAP)))
-	var cy := int(floor(local.y / (TILE_SIZE + GAP)))
+	var local: Vector2 = pos - board_offset
+	var cx: int = int(floor(local.x / (TILE_SIZE + GAP)))
+	var cy: int = int(floor(local.y / (TILE_SIZE + GAP)))
 	if cx >= 0 and cx < COLS and cy >= 0 and cy < ROWS:
 		return Vector2i(cx, cy)
 	return Vector2i(-1, -1)
 
-func _create_crate(x: int, y: int) -> Dictionary:
+func _get_black_key_material() -> ShaderMaterial:
+	if _alpha_shader == null:
+		_alpha_shader = Shader.new()
+		_alpha_shader.code = """
+		shader_type canvas_item;
+		void fragment() {
+			vec4 col = texture(TEXTURE, UV);
+			float brightness = max(col.r, max(col.g, col.b));
+			float alpha = smoothstep(0.06, 0.18, brightness);
+			COLOR = vec4(col.rgb, col.a * alpha);
+		}
+		"""
+	var mat := ShaderMaterial.new()
+	mat.shader = _alpha_shader
+	return mat
+
+func _make_icon_from_atlas(region: Rect2, sz: Vector2, rot_deg: float = 0.0) -> TextureRect:
+	var tex_rect := TextureRect.new()
+	var atlas := AtlasTexture.new()
+	atlas.atlas = load("res://icons.png")
+	atlas.region = region
+	tex_rect.texture = atlas
+	tex_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tex_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	tex_rect.size = sz
+	tex_rect.pivot_offset = sz * 0.5
+	tex_rect.rotation_degrees = rot_deg
+	tex_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tex_rect.material = _get_black_key_material()
+	return tex_rect
+
+func _create_crate(x: int, y: int, hp: int = 1) -> Dictionary:
 	var node := Control.new()
 	node.size = Vector2(TILE_SIZE, TILE_SIZE)
 	node.position = _cell_to_pos(x, y)
 	node.pivot_offset = Vector2(TILE_SIZE * 0.5, TILE_SIZE * 0.5)
 
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color("#92400e")
-	style.set_corner_radius_all(12)
-	style.border_width_left = 4
-	style.border_width_right = 4
-	style.border_width_top = 4
-	style.border_width_bottom = 6
-	style.border_color = Color("#78350f")
-
-	var panel := Panel.new()
-	panel.size = node.size
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.add_theme_stylebox_override("panel", style)
-	node.add_child(panel)
+	if ResourceLoader.exists("res://icons.png"):
+		var tex: Texture2D = load("res://icons.png")
+		var w: float = float(tex.get_width()) * 0.5
+		var h: float = float(tex.get_height()) / 3.0
+		var icon: TextureRect = _make_icon_from_atlas(Rect2(w, h * 2.0, w, h), Vector2(TILE_SIZE, TILE_SIZE))
+		icon.name = "CrateSprite"
+		node.add_child(icon)
+	else:
+		var panel := Panel.new()
+		panel.name = "Panel"
+		panel.size = node.size
+		panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		node.add_child(panel)
 
 	var lbl := Label.new()
-	lbl.size = node.size
+	lbl.name = "HpBadge"
+	lbl.size = Vector2(24, 24)
+	lbl.position = Vector2(TILE_SIZE - 24, TILE_SIZE - 24)
 	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	lbl.add_theme_font_size_override("font_size", 28)
-	lbl.text = "📦"
+	lbl.add_theme_font_size_override("font_size", 16)
+	lbl.add_theme_color_override("font_outline_color", Color.BLACK)
+	lbl.add_theme_constant_override("outline_size", 4)
 	node.add_child(lbl)
 
 	add_child(node)
-	return { "node": node, "is_crate": true, "color_idx": -1, "booster": Booster.NONE }
+	var data := { "node": node, "is_crate": true, "hp": hp, "color_idx": -1, "booster": Booster.NONE, "ice": false }
+	_refresh_crate_visual(data)
+	return data
 
-func _create_piece(x: int, y: int, color_idx: int, booster: int = Booster.NONE, spawn_y_offset: int = 0) -> Dictionary:
+func _refresh_crate_visual(data: Dictionary) -> void:
+	var badge: Label = data.node.get_node("HpBadge")
+	if data.node.has_node("CrateSprite"):
+		var sprite: TextureRect = data.node.get_node("CrateSprite")
+		if data.hp >= 2:
+			sprite.modulate = Color(0.65, 0.80, 1.0)
+			badge.text = "2"
+		else:
+			sprite.modulate = Color.WHITE
+			badge.text = ""
+
+func _create_piece(x: int, y: int, color_idx: int, booster: int = Booster.NONE, spawn_y_offset: int = 0, iced: bool = false) -> Dictionary:
 	var node := Control.new()
 	node.size = Vector2(TILE_SIZE, TILE_SIZE)
 	node.position = _cell_to_pos(x, y + spawn_y_offset)
@@ -215,9 +644,9 @@ func _create_piece(x: int, y: int, color_idx: int, booster: int = Booster.NONE, 
 		style.border_width_bottom = 6
 		style.border_color = base_col.darkened(0.38)
 		style.set_corner_radius_all(16)
-		style.shadow_color = Color(0, 0, 0, 0.35)
-		style.shadow_size = 4
-		style.shadow_offset = Vector2(0, 3)
+		style.shadow_color = Color(0, 0, 0, 0.30)
+		style.shadow_size = 3
+		style.shadow_offset = Vector2(0, 2)
 
 		var panel := Panel.new()
 		panel.size = node.size
@@ -225,75 +654,119 @@ func _create_piece(x: int, y: int, color_idx: int, booster: int = Booster.NONE, 
 		panel.add_theme_stylebox_override("panel", style)
 		node.add_child(panel)
 
-		var facet := Panel.new()
-		facet.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		facet.position = Vector2(8, 8)
-		facet.size = Vector2(TILE_SIZE - 16, TILE_SIZE - 18)
-		var facet_style := StyleBoxFlat.new()
-		facet_style.bg_color = Color(1, 1, 1, 0.14)
-		facet_style.set_corner_radius_all(10)
-		facet_style.set_border_width_all(1)
-		facet_style.border_color = Color(1, 1, 1, 0.28)
-		facet.add_theme_stylebox_override("panel", facet_style)
-		node.add_child(facet)
-
 		var shine := Panel.new()
 		shine.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		shine.position = Vector2(7, 4)
 		shine.size = Vector2(TILE_SIZE - 14, 15)
 		var shine_style := StyleBoxFlat.new()
-		shine_style.bg_color = Color(1, 1, 1, 0.36)
+		shine_style.bg_color = Color(1, 1, 1, 0.38)
 		shine_style.set_corner_radius_all(9)
 		shine.add_theme_stylebox_override("panel", shine_style)
 		node.add_child(shine)
-
-		var spark := ColorRect.new()
-		spark.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		spark.color = Color(1, 1, 1, 0.75)
-		spark.position = Vector2(11, 7)
-		spark.size = Vector2(6, 4)
-		node.add_child(spark)
-	else:
-		var lbl := Label.new()
-		lbl.size = node.size
-		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		lbl.add_theme_font_size_override("font_size", 42)
-		lbl.add_theme_color_override("font_outline_color", Color("#0f172a"))
-		lbl.add_theme_constant_override("outline_size", 6)
+	elif ResourceLoader.exists("res://icons.png"):
+		var tex: Texture2D = load("res://icons.png")
+		var w: float = float(tex.get_width()) * 0.5
+		var h: float = float(tex.get_height()) / 3.0
+		var icon: TextureRect
 		match booster:
-			Booster.ROCKET_H: lbl.text = "🚀"
-			Booster.ROCKET_V: lbl.text = "🚀"
-			Booster.BOMB: lbl.text = "💣"
-			Booster.DISCO: lbl.text = "🪩"
-		if booster == Booster.ROCKET_H:
-			lbl.pivot_offset = node.size * 0.5
-			lbl.rotation_degrees = 45
-		elif booster == Booster.ROCKET_V:
-			lbl.pivot_offset = node.size * 0.5
-			lbl.rotation_degrees = -45
-		node.add_child(lbl)
+			Booster.ROCKET_H:
+				icon = _make_icon_from_atlas(Rect2(0, h, w, h), Vector2(TILE_SIZE, TILE_SIZE), 45.0)
+			Booster.ROCKET_V:
+				icon = _make_icon_from_atlas(Rect2(0, h, w, h), Vector2(TILE_SIZE, TILE_SIZE), -45.0)
+			Booster.BOMB:
+				icon = _make_icon_from_atlas(Rect2(w, h, w, h), Vector2(TILE_SIZE, TILE_SIZE), 0.0)
+			Booster.DISCO:
+				icon = _make_icon_from_atlas(Rect2(0, h * 2.0, w, h), Vector2(TILE_SIZE, TILE_SIZE), 0.0)
+		node.add_child(icon)
+
+	if iced:
+		var ice_box := Panel.new()
+		ice_box.name = "IceOverlay"
+		ice_box.size = node.size
+		ice_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var ice_st := StyleBoxFlat.new()
+		ice_st.bg_color = Color(0.55, 0.90, 1.0, 0.48)
+		ice_st.set_corner_radius_all(16)
+		ice_st.set_border_width_all(3)
+		ice_st.border_color = Color("#e0f2fe")
+		ice_box.add_theme_stylebox_override("panel", ice_st)
+		node.add_child(ice_box)
+
+		var ice_lbl := Label.new()
+		ice_lbl.name = "IceIcon"
+		ice_lbl.size = node.size
+		ice_lbl.text = "🧊"
+		ice_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		ice_lbl.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+		ice_lbl.add_theme_font_size_override("font_size", 20)
+		node.add_child(ice_lbl)
 
 	add_child(node)
-	var target := _cell_to_pos(x, y)
+	var target: Vector2 = _cell_to_pos(x, y)
 	if spawn_y_offset != 0:
 		var tw := create_tween()
 		tw.tween_property(node, "position", target, 0.30).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
 
-	return { "node": node, "is_crate": false, "color_idx": color_idx, "booster": booster }
+	return { "node": node, "is_crate": false, "hp": 1, "color_idx": color_idx, "booster": booster, "ice": iced }
+
+func _select_tool(tool_id: int) -> void:
+	if is_busy or game_over or tool_counts[tool_id] <= 0:
+		return
+	if active_tool == tool_id:
+		active_tool = Tool.NONE
+		tool_hint_label.visible = false
+	else:
+		active_tool = tool_id
+		tool_hint_label.visible = true
+		match tool_id:
+			Tool.HAMMER: tool_hint_label.text = "🔨 Нажми на любую клетку на поле"
+			Tool.ROW: tool_hint_label.text = "↔ Выбери ряд для лазерного залпа"
+			Tool.COL: tool_hint_label.text = "↕ Выбери столбец для лазерного залпа"
+
+func _use_shuffle() -> void:
+	if is_busy or game_over or shuffle_count <= 0:
+		return
+	is_busy = true
+	_play_sfx("swap")
+	shuffle_count -= 1
+	shuffle_badge.text = str(shuffle_count)
+	var pieces := []
+	var coords := []
+	for x in range(COLS):
+		for y in range(ROWS):
+			var p = grid[x][y]
+			if p != null and not p.is_crate and not p.ice:
+				pieces.append(p)
+				coords.append(Vector2i(x, y))
+	pieces.shuffle()
+	var tw := create_tween().set_parallel(true)
+	for i in range(coords.size()):
+		var c: Vector2i = coords[i]
+		grid[c.x][c.y] = pieces[i]
+		tw.tween_property(pieces[i].node, "position", _cell_to_pos(c.x, c.y), 0.25)
+	await tw.finished
+	var matches := _find_matches()
+	if not matches.is_empty():
+		await _process_matches(matches, Vector2i(-1, -1))
+	is_busy = false
+
 func _input(event: InputEvent) -> void:
 	if is_busy or game_over:
 		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
+			var cell: Vector2i = _pos_to_cell(event.position)
+			if active_tool != Tool.NONE and cell != Vector2i(-1, -1):
+				_apply_active_tool(cell)
+				return
 			drag_start_pos = event.position
-			selected_cell = _pos_to_cell(event.position)
+			selected_cell = cell
 		else:
 			if selected_cell != Vector2i(-1, -1):
-				var tapped := selected_cell
+				var tapped: Vector2i = selected_cell
 				selected_cell = Vector2i(-1, -1)
 				var p = grid[tapped.x][tapped.y]
-				if p != null and not p.is_crate and p.booster != Booster.NONE:
+				if p != null and not p.is_crate and not p.ice and p.booster != Booster.NONE:
 					_activate_tapped_booster(tapped)
 	elif event is InputEventMouseMotion and selected_cell != Vector2i(-1, -1):
 		var delta: Vector2 = event.position - drag_start_pos
@@ -303,18 +776,49 @@ func _input(event: InputEvent) -> void:
 				dir.x = 1 if delta.x > 0 else -1
 			else:
 				dir.y = 1 if delta.y > 0 else -1
-			var from_cell := selected_cell
-			var target := from_cell + dir
+			var from_cell: Vector2i = selected_cell
+			var target: Vector2i = from_cell + dir
 			selected_cell = Vector2i(-1, -1)
 			if target.x >= 0 and target.x < COLS and target.y >= 0 and target.y < ROWS:
 				_try_swap(from_cell, target)
 
+func _apply_active_tool(cell: Vector2i) -> void:
+	is_busy = true
+	combo_chain = 0
+	var used_tool: int = active_tool
+	active_tool = Tool.NONE
+	tool_hint_label.visible = false
+	tool_counts[used_tool] -= 1
+	tool_buttons[used_tool].badge.text = str(tool_counts[used_tool])
+
+	var to_clear := {}
+	if used_tool == Tool.HAMMER:
+		to_clear[cell] = true
+	elif used_tool == Tool.ROW:
+		for rx in range(COLS):
+			to_clear[Vector2i(rx, cell.y)] = true
+	elif used_tool == Tool.COL:
+		for ry in range(ROWS):
+			to_clear[Vector2i(cell.x, ry)] = true
+
+	_play_sfx("boom")
+	_shake_screen(7.0)
+	await _clear_cells_with_chain(to_clear, [], true)
+	await _collapse_and_refill()
+	var matches := _find_matches()
+	if not matches.is_empty():
+		await _process_matches(matches, cell)
+	_check_end_game()
+	is_busy = false
+
 func _activate_tapped_booster(pos: Vector2i) -> void:
 	is_busy = true
+	combo_chain = 0
 	moves_left -= 1
 	_update_hud()
-	var initial_clear := { pos: true }
-	await _clear_cells_with_chain(initial_clear, [])
+	_play_sfx("boom")
+	_shake_screen(8.0)
+	await _clear_cells_with_chain({ pos: true }, [])
 	await _collapse_and_refill()
 	var next_matches := _find_matches()
 	if not next_matches.is_empty():
@@ -325,15 +829,19 @@ func _activate_tapped_booster(pos: Vector2i) -> void:
 func _try_swap(a: Vector2i, b: Vector2i) -> void:
 	var pa = grid[a.x][a.y]
 	var pb = grid[b.x][b.y]
-	if pa == null or pb == null or pa.is_crate or pb.is_crate:
+	if pa == null or pb == null or pa.is_crate or pb.is_crate or pa.ice or pb.ice:
 		return
 
 	is_busy = true
+	combo_chain = 0
+	_play_sfx("swap")
 	await _animate_swap(a, b)
 
 	if pa.booster != Booster.NONE and pb.booster != Booster.NONE:
 		moves_left -= 1
 		_update_hud()
+		_play_sfx("boom")
+		_shake_screen(12.0)
 		await _trigger_booster_combo(a, b, pa.booster, pb.booster)
 		await _collapse_and_refill()
 		var next_matches := _find_matches()
@@ -346,6 +854,8 @@ func _try_swap(a: Vector2i, b: Vector2i) -> void:
 	if pa.booster == Booster.DISCO or pb.booster == Booster.DISCO:
 		moves_left -= 1
 		_update_hud()
+		_play_sfx("boom")
+		_shake_screen(9.0)
 		var target_color: int = pb.color_idx if pa.booster == Booster.DISCO else pa.color_idx
 		if target_color < 0:
 			target_color = randi() % COLORS.size()
@@ -365,6 +875,7 @@ func _try_swap(a: Vector2i, b: Vector2i) -> void:
 
 	var matches := _find_matches()
 	if matches.is_empty():
+		_play_sfx("swap")
 		await _animate_swap(a, b)
 		is_busy = false
 	else:
@@ -376,24 +887,21 @@ func _try_swap(a: Vector2i, b: Vector2i) -> void:
 
 func _trigger_booster_combo(a: Vector2i, b: Vector2i, type_a: int, type_b: int) -> void:
 	var to_clear := { a: true, b: true }
-	var is_a_rocket := (type_a == Booster.ROCKET_H or type_a == Booster.ROCKET_V)
-	var is_b_rocket := (type_b == Booster.ROCKET_H or type_b == Booster.ROCKET_V)
+	var is_a_rocket: bool = (type_a == Booster.ROCKET_H or type_a == Booster.ROCKET_V)
+	var is_b_rocket: bool = (type_b == Booster.ROCKET_H or type_b == Booster.ROCKET_V)
 
 	if type_a == Booster.DISCO and type_b == Booster.DISCO:
 		for x in range(COLS):
 			for y in range(ROWS):
 				to_clear[Vector2i(x, y)] = true
 	elif type_a == Booster.DISCO or type_b == Booster.DISCO:
-		var other_type := type_b if type_a == Booster.DISCO else type_a
-		var target_color := _get_most_common_color()
+		var other_type: int = type_b if type_a == Booster.DISCO else type_a
+		var target_color: int = _get_most_common_color()
 		for x in range(COLS):
 			for y in range(ROWS):
 				if _is_color(x, y, target_color):
 					var p = grid[x][y]
-					if other_type == Booster.BOMB:
-						p.booster = Booster.BOMB
-					else:
-						p.booster = Booster.ROCKET_H if randi() % 2 == 0 else Booster.ROCKET_V
+					p.booster = Booster.BOMB if other_type == Booster.BOMB else (Booster.ROCKET_H if randi() % 2 == 0 else Booster.ROCKET_V)
 					to_clear[Vector2i(x, y)] = true
 	elif (is_a_rocket and type_b == Booster.BOMB) or (type_a == Booster.BOMB and is_b_rocket):
 		for offset in range(-1, 2):
@@ -418,6 +926,7 @@ func _trigger_booster_combo(a: Vector2i, b: Vector2i, type_a: int, type_b: int) 
 	grid[a.x][a.y].booster = Booster.NONE
 	grid[b.x][b.y].booster = Booster.NONE
 	await _clear_cells_with_chain(to_clear, [])
+
 func _get_most_common_color() -> int:
 	var counts := [0, 0, 0, 0, 0]
 	for x in range(COLS):
@@ -425,7 +934,7 @@ func _get_most_common_color() -> int:
 			var p = grid[x][y]
 			if p != null and not p.is_crate and p.color_idx >= 0:
 				counts[p.color_idx] += 1
-	var best_c := 0
+	var best_c: int = 0
 	for i in range(1, counts.size()):
 		if counts[i] > counts[best_c]:
 			best_c = i
@@ -436,7 +945,6 @@ func _animate_swap(a: Vector2i, b: Vector2i) -> void:
 	var pb = grid[b.x][b.y]
 	grid[a.x][a.y] = pb
 	grid[b.x][b.y] = pa
-
 	var tw := create_tween().set_parallel(true)
 	tw.tween_property(pa.node, "position", _cell_to_pos(b.x, b.y), 0.15)
 	tw.tween_property(pb.node, "position", _cell_to_pos(a.x, a.y), 0.15)
@@ -445,7 +953,7 @@ func _animate_swap(a: Vector2i, b: Vector2i) -> void:
 func _find_matches() -> Array:
 	var groups := []
 	for y in range(ROWS):
-		var x := 0
+		var x: int = 0
 		while x < COLS:
 			var p = grid[x][y]
 			if p == null or p.is_crate or p.booster == Booster.DISCO:
@@ -460,7 +968,7 @@ func _find_matches() -> Array:
 				groups.append({ "cells": run, "horiz": true, "color": c })
 			x += 1
 	for x in range(COLS):
-		var y := 0
+		var y: int = 0
 		while y < ROWS:
 			var p = grid[x][y]
 			if p == null or p.is_crate or p.booster == Booster.DISCO:
@@ -507,29 +1015,35 @@ func _process_matches(groups: Array, last_moved: Vector2i) -> void:
 			if g.cells.size() >= 5:
 				boosters_to_spawn.append({ "cell": spawn_cell, "color": g.color, "booster": Booster.DISCO })
 			elif g.cells.size() == 4:
-				var b_type := Booster.ROCKET_V if g.horiz else Booster.ROCKET_H
+				var b_type: int = Booster.ROCKET_V if g.horiz else Booster.ROCKET_H
 				boosters_to_spawn.append({ "cell": spawn_cell, "color": g.color, "booster": b_type })
 
+		_play_sfx("match", combo_chain)
+		combo_chain += 1
 		await _clear_cells_with_chain(to_clear, boosters_to_spawn)
 		await _collapse_and_refill()
 		groups = _find_matches()
 
-func _clear_cells_with_chain(to_clear: Dictionary, boosters_to_spawn: Array) -> void:
-	var base_cells := to_clear.keys()
-	for cell in base_cells:
-		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-			var adj: Vector2i = cell + d
-			if adj.x >= 0 and adj.x < COLS and adj.y >= 0 and adj.y < ROWS:
-				var np = grid[adj.x][adj.y]
-				if np != null and np.is_crate:
-					to_clear[adj] = true
+func _clear_cells_with_chain(to_clear: Dictionary, boosters_to_spawn: Array, direct_tool: bool = false) -> void:
+	if not direct_tool:
+		var base_cells := to_clear.keys()
+		for cell in base_cells:
+			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var adj: Vector2i = cell + d
+				if adj.x >= 0 and adj.x < COLS and adj.y >= 0 and adj.y < ROWS:
+					var np = grid[adj.x][adj.y]
+					if np != null and np.is_crate:
+						to_clear[adj] = true
 
 	var queue := to_clear.keys()
 	while not queue.is_empty():
 		var curr: Vector2i = queue.pop_front()
 		var piece = grid[curr.x][curr.y]
-		if piece == null or piece.is_crate:
+		if piece == null or piece.is_crate or piece.ice:
 			continue
+		if piece.booster != Booster.NONE:
+			_play_sfx("boom")
+			_shake_screen(7.0)
 		match piece.booster:
 			Booster.ROCKET_H:
 				for rx in range(COLS):
@@ -551,7 +1065,7 @@ func _clear_cells_with_chain(to_clear: Dictionary, boosters_to_spawn: Array) -> 
 							to_clear[c2] = true
 							queue.append(c2)
 			Booster.DISCO:
-				var rc := randi() % COLORS.size()
+				var rc: int = randi() % COLORS.size()
 				for rx in range(COLS):
 					for ry in range(ROWS):
 						if _is_color(rx, ry, rc):
@@ -561,14 +1075,35 @@ func _clear_cells_with_chain(to_clear: Dictionary, boosters_to_spawn: Array) -> 
 								queue.append(c2)
 
 	var tw: Tween = null
+	var full_destroy := []
 	for cell in to_clear.keys():
 		var p = grid[cell.x][cell.y]
-		if p != null:
-			if p.is_crate:
-				crates_left = max(0, crates_left - 1)
-				score += 50
+		if p == null:
+			continue
+		var cell_pos: Vector2 = _cell_to_pos(cell.x, cell.y)
+		if p.is_crate:
+			p.hp -= 1
+			obstacles_left = max(0, obstacles_left - 1)
+			_spawn_burst(cell_pos, Color("#d97706"), 7)
+			if p.hp > 0:
+				_refresh_crate_visual(p)
 			else:
-				score += 10
+				full_destroy.append(cell)
+				if tw == null:
+					tw = create_tween().set_parallel(true)
+				tw.tween_property(p.node, "scale", Vector2.ZERO, 0.18)
+		elif p.ice:
+			p.ice = false
+			obstacles_left = max(0, obstacles_left - 1)
+			_spawn_burst(cell_pos, Color("#bae6fd"), 8)
+			if p.node.has_node("IceOverlay"):
+				p.node.get_node("IceOverlay").queue_free()
+			if p.node.has_node("IceIcon"):
+				p.node.get_node("IceIcon").queue_free()
+		else:
+			var burst_col: Color = COLORS[p.color_idx] if p.color_idx >= 0 else Color("#fbbf24")
+			_spawn_burst(cell_pos, burst_col, 6)
+			full_destroy.append(cell)
 			if tw == null:
 				tw = create_tween().set_parallel(true)
 			tw.tween_property(p.node, "scale", Vector2.ZERO, 0.18)
@@ -577,7 +1112,7 @@ func _clear_cells_with_chain(to_clear: Dictionary, boosters_to_spawn: Array) -> 
 	if tw != null:
 		await tw.finished
 
-	for cell in to_clear.keys():
+	for cell in full_destroy:
 		if grid[cell.x][cell.y] != null:
 			grid[cell.x][cell.y].node.queue_free()
 			grid[cell.x][cell.y] = null
@@ -585,17 +1120,17 @@ func _clear_cells_with_chain(to_clear: Dictionary, boosters_to_spawn: Array) -> 
 	for b in boosters_to_spawn:
 		var bc: Vector2i = b.cell
 		if grid[bc.x][bc.y] == null:
-			grid[bc.x][bc.y] = _create_piece(bc.x, bc.y, b.color, b.booster, 0)
+			grid[bc.x][bc.y] = _create_piece(bc.x, bc.y, b.color, b.booster, 0, false)
 
 func _collapse_and_refill() -> void:
 	var tw: Tween = null
 	var has_new := false
 	for x in range(COLS):
-		var empty_y := ROWS - 1
+		var empty_y: int = ROWS - 1
 		for y in range(ROWS - 1, -1, -1):
 			var p = grid[x][y]
 			if p != null:
-				if p.is_crate:
+				if p.is_crate or p.ice:
 					empty_y = y - 1
 				else:
 					if y != empty_y:
@@ -607,8 +1142,8 @@ func _collapse_and_refill() -> void:
 					empty_y -= 1
 		for y in range(empty_y, -1, -1):
 			if grid[x][y] == null:
-				var c := randi() % COLORS.size()
-				grid[x][y] = _create_piece(x, y, c, Booster.NONE, -(empty_y - y + 2))
+				var c: int = randi() % COLORS.size()
+				grid[x][y] = _create_piece(x, y, c, Booster.NONE, -(empty_y - y + 2), false)
 				has_new = true
 	if tw != null:
 		await tw.finished
@@ -616,14 +1151,20 @@ func _collapse_and_refill() -> void:
 		await get_tree().create_timer(0.30).timeout
 
 func _check_end_game() -> void:
-	if crates_left <= 0:
+	if obstacles_left <= 0:
 		game_over = true
-		var bonus := moves_left * 50
-		score += bonus
-		_update_hud()
-		popup_title.text = "🏆 ПОБЕДА!\nСчёт: " + str(score)
+		_play_sfx("win")
+		popup_title.text = "🏆 УРОВЕНЬ " + str(current_level) + "\nПРОЙДЕН!"
+		popup_btn.text = "Следующий ➔"
 		popup_panel.visible = true
 	elif moves_left <= 0:
 		game_over = true
-		popup_title.text = "😢 ХОДЫ ЗАКОНЧИЛИСЬ\nОсталось ящиков: " + str(crates_left)
+		popup_title.text = "😢 ХОДЫ ЗАКОНЧИЛИСЬ\nОсталось: " + str(obstacles_left)
+		popup_btn.text = "🔄 Повторить"
 		popup_panel.visible = true
+
+func _on_popup_btn_pressed() -> void:
+	if obstacles_left <= 0:
+		current_level += 1
+		_save_progress()
+	_start_level()

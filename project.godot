@@ -12,7 +12,7 @@ config_version=5
 
 config/name="Royal Mecas"
 config/version="1.0"
-run/main_scene="res://node_2d.tscn"
+run/main_scene="uid://buo4a2ku0tpld"
 config/features=PackedStringArray("4.8", "Forward Plus")
 boot_splash/image="uid://djllyrh5yjadh"
 config/icon="res://icon.svg"
