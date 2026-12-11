@@ -5,11 +5,11 @@ const ROWS := 8
 const TILE_SIZE := 60
 const GAP := 5
 const COLORS := [
-	Color("#ef4444"), # Красный
-	Color("#3b82f6"), # Синий
-	Color("#10b981"), # Зелёный
-	Color("#f59e0b"), # Жёлтый
-	Color("#a855f7")  # Фиолетовый
+	Color("#ef4444"),
+	Color("#3b82f6"),
+	Color("#10b981"),
+	Color("#f59e0b"),
+	Color("#a855f7")
 ]
 
 enum Booster { NONE, ROCKET_H, ROCKET_V, BOMB, DISCO }
@@ -58,10 +58,7 @@ func _setup_ui() -> void:
 	hud.size = Vector2(COLS * (TILE_SIZE + GAP) - GAP + 20, 92)
 	var hud_style := StyleBoxFlat.new()
 	hud_style.bg_color = Color("#1e293b")
-	hud_style.corner_radius_top_left = 14
-	hud_style.corner_radius_top_right = 14
-	hud_style.corner_radius_bottom_left = 14
-	hud_style.corner_radius_bottom_right = 14
+	hud_style.set_corner_radius_all(14)
 	hud.add_theme_stylebox_override("panel", hud_style)
 	add_child(hud)
 
@@ -91,15 +88,9 @@ func _setup_ui() -> void:
 	popup_panel.visible = false
 	var pop_style := StyleBoxFlat.new()
 	pop_style.bg_color = Color("#0f172a")
-	pop_style.border_width_left = 3
-	pop_style.border_width_right = 3
-	pop_style.border_width_top = 3
-	pop_style.border_width_bottom = 3
+	pop_style.set_border_width_all(3)
 	pop_style.border_color = Color("#fbbf24")
-	pop_style.corner_radius_top_left = 18
-	pop_style.corner_radius_top_right = 18
-	pop_style.corner_radius_bottom_left = 18
-	pop_style.corner_radius_bottom_right = 18
+	pop_style.set_corner_radius_all(18)
 	popup_panel.add_theme_stylebox_override("panel", pop_style)
 	add_child(popup_panel)
 
@@ -118,7 +109,6 @@ func _setup_ui() -> void:
 	btn_restart.add_theme_font_size_override("font_size", 20)
 	btn_restart.pressed.connect(_start_level)
 	popup_panel.add_child(btn_restart)
-
 func _start_level() -> void:
 	for x in range(grid.size()):
 		for y in range(grid[x].size()):
@@ -185,10 +175,7 @@ func _create_crate(x: int, y: int) -> Dictionary:
 
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color("#92400e")
-	style.corner_radius_top_left = 12
-	style.corner_radius_top_right = 12
-	style.corner_radius_bottom_left = 12
-	style.corner_radius_bottom_right = 12
+	style.set_corner_radius_all(12)
 	style.border_width_left = 4
 	style.border_width_right = 4
 	style.border_width_top = 4
@@ -197,6 +184,7 @@ func _create_crate(x: int, y: int) -> Dictionary:
 
 	var panel := Panel.new()
 	panel.size = node.size
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_theme_stylebox_override("panel", style)
 	node.add_child(panel)
 
@@ -210,46 +198,80 @@ func _create_crate(x: int, y: int) -> Dictionary:
 
 	add_child(node)
 	return { "node": node, "is_crate": true, "color_idx": -1, "booster": Booster.NONE }
+
 func _create_piece(x: int, y: int, color_idx: int, booster: int = Booster.NONE, spawn_y_offset: int = 0) -> Dictionary:
 	var node := Control.new()
 	node.size = Vector2(TILE_SIZE, TILE_SIZE)
 	node.position = _cell_to_pos(x, y + spawn_y_offset)
 	node.pivot_offset = Vector2(TILE_SIZE * 0.5, TILE_SIZE * 0.5)
 
-	var style := StyleBoxFlat.new()
-	if booster == Booster.DISCO:
-		style.bg_color = Color("#111827")
-		style.border_color = Color("#f43f5e")
-		style.border_width_left = 4
-		style.border_width_right = 4
-		style.border_width_top = 4
-		style.border_width_bottom = 5
+	if booster == Booster.NONE:
+		var style := StyleBoxFlat.new()
+		var base_col: Color = COLORS[color_idx]
+		style.bg_color = base_col
+		style.border_width_left = 2
+		style.border_width_right = 2
+		style.border_width_top = 2
+		style.border_width_bottom = 6
+		style.border_color = base_col.darkened(0.38)
+		style.set_corner_radius_all(16)
+		style.shadow_color = Color(0, 0, 0, 0.35)
+		style.shadow_size = 4
+		style.shadow_offset = Vector2(0, 3)
+
+		var panel := Panel.new()
+		panel.size = node.size
+		panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		panel.add_theme_stylebox_override("panel", style)
+		node.add_child(panel)
+
+		var facet := Panel.new()
+		facet.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		facet.position = Vector2(8, 8)
+		facet.size = Vector2(TILE_SIZE - 16, TILE_SIZE - 18)
+		var facet_style := StyleBoxFlat.new()
+		facet_style.bg_color = Color(1, 1, 1, 0.14)
+		facet_style.set_corner_radius_all(10)
+		facet_style.set_border_width_all(1)
+		facet_style.border_color = Color(1, 1, 1, 0.28)
+		facet.add_theme_stylebox_override("panel", facet_style)
+		node.add_child(facet)
+
+		var shine := Panel.new()
+		shine.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		shine.position = Vector2(7, 4)
+		shine.size = Vector2(TILE_SIZE - 14, 15)
+		var shine_style := StyleBoxFlat.new()
+		shine_style.bg_color = Color(1, 1, 1, 0.36)
+		shine_style.set_corner_radius_all(9)
+		shine.add_theme_stylebox_override("panel", shine_style)
+		node.add_child(shine)
+
+		var spark := ColorRect.new()
+		spark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		spark.color = Color(1, 1, 1, 0.75)
+		spark.position = Vector2(11, 7)
+		spark.size = Vector2(6, 4)
+		node.add_child(spark)
 	else:
-		style.bg_color = COLORS[color_idx]
-		style.border_width_bottom = 5
-		style.border_color = COLORS[color_idx].darkened(0.35)
-
-	style.corner_radius_top_left = 15
-	style.corner_radius_top_right = 15
-	style.corner_radius_bottom_left = 15
-	style.corner_radius_bottom_right = 15
-
-	var panel := Panel.new()
-	panel.size = node.size
-	panel.add_theme_stylebox_override("panel", style)
-	node.add_child(panel)
-
-	if booster != Booster.NONE:
 		var lbl := Label.new()
 		lbl.size = node.size
 		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		lbl.add_theme_font_size_override("font_size", 26)
+		lbl.add_theme_font_size_override("font_size", 42)
+		lbl.add_theme_color_override("font_outline_color", Color("#0f172a"))
+		lbl.add_theme_constant_override("outline_size", 6)
 		match booster:
-			Booster.ROCKET_H: lbl.text = "↔"
-			Booster.ROCKET_V: lbl.text = "↕"
+			Booster.ROCKET_H: lbl.text = "🚀"
+			Booster.ROCKET_V: lbl.text = "🚀"
 			Booster.BOMB: lbl.text = "💣"
-			Booster.DISCO: lbl.text = "🌈"
+			Booster.DISCO: lbl.text = "🪩"
+		if booster == Booster.ROCKET_H:
+			lbl.pivot_offset = node.size * 0.5
+			lbl.rotation_degrees = 45
+		elif booster == Booster.ROCKET_V:
+			lbl.pivot_offset = node.size * 0.5
+			lbl.rotation_degrees = -45
 		node.add_child(lbl)
 
 	add_child(node)
@@ -259,7 +281,6 @@ func _create_piece(x: int, y: int, color_idx: int, booster: int = Booster.NONE, 
 		tw.tween_property(node, "position", target, 0.30).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
 
 	return { "node": node, "is_crate": false, "color_idx": color_idx, "booster": booster }
-
 func _input(event: InputEvent) -> void:
 	if is_busy or game_over:
 		return
@@ -268,7 +289,12 @@ func _input(event: InputEvent) -> void:
 			drag_start_pos = event.position
 			selected_cell = _pos_to_cell(event.position)
 		else:
-			selected_cell = Vector2i(-1, -1)
+			if selected_cell != Vector2i(-1, -1):
+				var tapped := selected_cell
+				selected_cell = Vector2i(-1, -1)
+				var p = grid[tapped.x][tapped.y]
+				if p != null and not p.is_crate and p.booster != Booster.NONE:
+					_activate_tapped_booster(tapped)
 	elif event is InputEventMouseMotion and selected_cell != Vector2i(-1, -1):
 		var delta: Vector2 = event.position - drag_start_pos
 		if delta.length() > TILE_SIZE * 0.35:
@@ -283,6 +309,19 @@ func _input(event: InputEvent) -> void:
 			if target.x >= 0 and target.x < COLS and target.y >= 0 and target.y < ROWS:
 				_try_swap(from_cell, target)
 
+func _activate_tapped_booster(pos: Vector2i) -> void:
+	is_busy = true
+	moves_left -= 1
+	_update_hud()
+	var initial_clear := { pos: true }
+	await _clear_cells_with_chain(initial_clear, [])
+	await _collapse_and_refill()
+	var next_matches := _find_matches()
+	if not next_matches.is_empty():
+		await _process_matches(next_matches, pos)
+	_check_end_game()
+	is_busy = false
+
 func _try_swap(a: Vector2i, b: Vector2i) -> void:
 	var pa = grid[a.x][a.y]
 	var pb = grid[b.x][b.y]
@@ -291,6 +330,18 @@ func _try_swap(a: Vector2i, b: Vector2i) -> void:
 
 	is_busy = true
 	await _animate_swap(a, b)
+
+	if pa.booster != Booster.NONE and pb.booster != Booster.NONE:
+		moves_left -= 1
+		_update_hud()
+		await _trigger_booster_combo(a, b, pa.booster, pb.booster)
+		await _collapse_and_refill()
+		var next_matches := _find_matches()
+		if not next_matches.is_empty():
+			await _process_matches(next_matches, b)
+		_check_end_game()
+		is_busy = false
+		return
 
 	if pa.booster == Booster.DISCO or pb.booster == Booster.DISCO:
 		moves_left -= 1
@@ -322,6 +373,63 @@ func _try_swap(a: Vector2i, b: Vector2i) -> void:
 		await _process_matches(matches, b)
 		_check_end_game()
 		is_busy = false
+
+func _trigger_booster_combo(a: Vector2i, b: Vector2i, type_a: int, type_b: int) -> void:
+	var to_clear := { a: true, b: true }
+	var is_a_rocket := (type_a == Booster.ROCKET_H or type_a == Booster.ROCKET_V)
+	var is_b_rocket := (type_b == Booster.ROCKET_H or type_b == Booster.ROCKET_V)
+
+	if type_a == Booster.DISCO and type_b == Booster.DISCO:
+		for x in range(COLS):
+			for y in range(ROWS):
+				to_clear[Vector2i(x, y)] = true
+	elif type_a == Booster.DISCO or type_b == Booster.DISCO:
+		var other_type := type_b if type_a == Booster.DISCO else type_a
+		var target_color := _get_most_common_color()
+		for x in range(COLS):
+			for y in range(ROWS):
+				if _is_color(x, y, target_color):
+					var p = grid[x][y]
+					if other_type == Booster.BOMB:
+						p.booster = Booster.BOMB
+					else:
+						p.booster = Booster.ROCKET_H if randi() % 2 == 0 else Booster.ROCKET_V
+					to_clear[Vector2i(x, y)] = true
+	elif (is_a_rocket and type_b == Booster.BOMB) or (type_a == Booster.BOMB and is_b_rocket):
+		for offset in range(-1, 2):
+			for rx in range(COLS):
+				if b.y + offset >= 0 and b.y + offset < ROWS:
+					to_clear[Vector2i(rx, b.y + offset)] = true
+			for ry in range(ROWS):
+				if b.x + offset >= 0 and b.x + offset < COLS:
+					to_clear[Vector2i(b.x + offset, ry)] = true
+	elif type_a == Booster.BOMB and type_b == Booster.BOMB:
+		for dx in range(-2, 3):
+			for dy in range(-2, 3):
+				var c2 := Vector2i(b.x + dx, b.y + dy)
+				if c2.x >= 0 and c2.x < COLS and c2.y >= 0 and c2.y < ROWS:
+					to_clear[c2] = true
+	elif is_a_rocket and is_b_rocket:
+		for rx in range(COLS):
+			to_clear[Vector2i(rx, b.y)] = true
+		for ry in range(ROWS):
+			to_clear[Vector2i(b.x, ry)] = true
+
+	grid[a.x][a.y].booster = Booster.NONE
+	grid[b.x][b.y].booster = Booster.NONE
+	await _clear_cells_with_chain(to_clear, [])
+func _get_most_common_color() -> int:
+	var counts := [0, 0, 0, 0, 0]
+	for x in range(COLS):
+		for y in range(ROWS):
+			var p = grid[x][y]
+			if p != null and not p.is_crate and p.color_idx >= 0:
+				counts[p.color_idx] += 1
+	var best_c := 0
+	for i in range(1, counts.size()):
+		if counts[i] > counts[best_c]:
+			best_c = i
+	return best_c
 
 func _animate_swap(a: Vector2i, b: Vector2i) -> void:
 	var pa = grid[a.x][a.y]
