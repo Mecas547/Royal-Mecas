@@ -143,9 +143,9 @@ func _setup_ui() -> void:
 	var bg := ColorRect.new()
 	bg.color = Color("#090f1e")
 	bg.size = vp
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bg)
 
-	# Атмосферный фон мастерской / дворца (поддерживает картинку bg.png или рисует техно-ангар)
 	if ResourceLoader.exists("res://bg.png"):
 		var bg_tex := TextureRect.new()
 		bg_tex.texture = load("res://bg.png")
@@ -153,12 +153,13 @@ func _setup_ui() -> void:
 		bg_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		bg_tex.size = vp
 		bg_tex.modulate = Color(0.85, 0.88, 1.0, 0.9)
+		bg_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		add_child(bg_tex)
 	else:
-		# Архитектурный фон в стиле Royal Match (золотые арки, колонны и тёплый свет)
 		var arch := Panel.new()
 		arch.size = Vector2(vp.x - 24, vp.y - 24)
 		arch.position = Vector2(12, 12)
+		arch.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var arch_st := StyleBoxFlat.new()
 		arch_st.bg_color = Color("#111c33")
 		arch_st.set_corner_radius_all(36)
@@ -172,33 +173,15 @@ func _setup_ui() -> void:
 			pillar.position = Vector2(col_x, 0)
 			pillar.size = Vector2(36, vp.y)
 			pillar.color = Color(0.96, 0.62, 0.04, 0.10)
+			pillar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			add_child(pillar)
-
-		var glow := Panel.new()
-		glow.size = Vector2(460, 460)
-		glow.position = Vector2((vp.x - 460) * 0.5, 40)
-		var glow_st := StyleBoxFlat.new()
-		glow_st.bg_color = Color(0.22, 0.52, 0.96, 0.14)
-		glow_st.set_corner_radius_all(230)
-		glow.add_theme_stylebox_override("panel", glow_st)
-		add_child(glow)
-
-		# Плавающие золотые искорки энергии на фоне
-		for i in range(14):
-			var orb := ColorRect.new()
-			orb.size = Vector2(6, 6)
-			orb.position = Vector2(randf_range(30, vp.x - 30), randf_range(40, vp.y - 40))
-			orb.color = Color(0.98, 0.80, 0.20, 0.28)
-			add_child(orb)
-			var tw := create_tween().set_loops()
-			tw.tween_property(orb, "position:y", orb.position.y - randf_range(25, 55), randf_range(2.2, 3.8)).set_trans(Tween.TRANS_SINE)
-			tw.tween_property(orb, "position:y", orb.position.y, randf_range(2.2, 3.8)).set_trans(Tween.TRANS_SINE)
 
 	var board_w: float = COLS * (TILE_SIZE + GAP) - GAP
 	var board_h: float = ROWS * (TILE_SIZE + GAP) - GAP
 	var board_frame := Panel.new()
 	board_frame.position = board_offset - Vector2(10, 10)
 	board_frame.size = Vector2(board_w + 20, board_h + 20)
+	board_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var frame_style := StyleBoxFlat.new()
 	frame_style.bg_color = Color("#cbd5e1")
 	frame_style.set_corner_radius_all(16)
@@ -215,6 +198,7 @@ func _setup_ui() -> void:
 			cell_bg.size = Vector2(TILE_SIZE, TILE_SIZE)
 			cell_bg.position = _cell_to_pos(x, y)
 			cell_bg.color = Color("#e2e8f0") if (x + y) % 2 == 0 else Color("#d8e1eb")
+			cell_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			add_child(cell_bg)
 
 	var hud_y: float = board_offset.y - 145
@@ -231,6 +215,7 @@ func _setup_ui() -> void:
 	var medal := Panel.new()
 	medal.size = Vector2(132, 132)
 	medal.position = Vector2((vp.x - 132) * 0.5, hud_y - 8)
+	medal.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var medal_style := StyleBoxFlat.new()
 	medal_style.bg_color = Color("#1e293b")
 	medal_style.set_corner_radius_all(66)
@@ -300,7 +285,8 @@ func _setup_ui() -> void:
 	popup_panel = Panel.new()
 	popup_panel.size = Vector2(380, 240)
 	popup_panel.position = (vp - popup_panel.size) * 0.5
-	popup_panel.z_index = 30
+	popup_panel.z_index = 100
+	popup_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	popup_panel.visible = false
 	var pop_style := StyleBoxFlat.new()
 	pop_style.bg_color = Color("#0f172a")
@@ -319,9 +305,17 @@ func _setup_ui() -> void:
 	popup_panel.add_child(popup_title)
 
 	popup_btn = Button.new()
-	popup_btn.size = Vector2(260, 56)
-	popup_btn.position = Vector2(60, 150)
+	popup_btn.size = Vector2(280, 60)
+	popup_btn.position = Vector2(50, 148)
+	popup_btn.mouse_filter = Control.MOUSE_FILTER_STOP
 	popup_btn.add_theme_font_size_override("font_size", 22)
+	var pbtn_st := StyleBoxFlat.new()
+	pbtn_st.bg_color = Color("#10b981")
+	pbtn_st.set_corner_radius_all(16)
+	pbtn_st.border_width_bottom = 5
+	pbtn_st.border_color = Color("#047857")
+	popup_btn.add_theme_stylebox_override("normal", pbtn_st)
+	popup_btn.add_theme_stylebox_override("hover", pbtn_st)
 	popup_btn.pressed.connect(_on_popup_btn_pressed)
 	popup_panel.add_child(popup_btn)
 
@@ -329,6 +323,7 @@ func _create_hud_card(pos: Vector2, sz: Vector2, title_text: String, header_col:
 	var card := Panel.new()
 	card.position = pos
 	card.size = sz
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var st := StyleBoxFlat.new()
 	st.bg_color = Color("#fef3c7")
 	st.set_corner_radius_all(18)
@@ -339,6 +334,7 @@ func _create_hud_card(pos: Vector2, sz: Vector2, title_text: String, header_col:
 
 	var header := Panel.new()
 	header.size = Vector2(sz.x, 36)
+	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var h_st := StyleBoxFlat.new()
 	h_st.bg_color = header_col
 	h_st.corner_radius_top_left = 15
@@ -586,6 +582,7 @@ func _create_crate(x: int, y: int, hp: int = 1) -> Dictionary:
 	node.size = Vector2(TILE_SIZE, TILE_SIZE)
 	node.position = _cell_to_pos(x, y)
 	node.pivot_offset = Vector2(TILE_SIZE * 0.5, TILE_SIZE * 0.5)
+	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	if ResourceLoader.exists("res://icons.png"):
 		var tex: Texture2D = load("res://icons.png")
@@ -633,6 +630,7 @@ func _create_piece(x: int, y: int, color_idx: int, booster: int = Booster.NONE, 
 	node.size = Vector2(TILE_SIZE, TILE_SIZE)
 	node.position = _cell_to_pos(x, y + spawn_y_offset)
 	node.pivot_offset = Vector2(TILE_SIZE * 0.5, TILE_SIZE * 0.5)
+	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	if booster == Booster.NONE:
 		var style := StyleBoxFlat.new()
@@ -1155,16 +1153,27 @@ func _check_end_game() -> void:
 		game_over = true
 		_play_sfx("win")
 		popup_title.text = "🏆 УРОВЕНЬ " + str(current_level) + "\nПРОЙДЕН!"
-		popup_btn.text = "Следующий ➔"
+		popup_btn.text = "Уровень " + str(current_level + 1) + " ➔"
+		popup_panel.z_index = 100
+		popup_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+		popup_btn.mouse_filter = Control.MOUSE_FILTER_STOP
 		popup_panel.visible = true
 	elif moves_left <= 0:
 		game_over = true
 		popup_title.text = "😢 ХОДЫ ЗАКОНЧИЛИСЬ\nОсталось: " + str(obstacles_left)
-		popup_btn.text = "🔄 Повторить"
+		popup_btn.text = "🎬 +5 Ходов (Реклама)"
+		popup_panel.z_index = 100
+		popup_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+		popup_btn.mouse_filter = Control.MOUSE_FILTER_STOP
 		popup_panel.visible = true
 
 func _on_popup_btn_pressed() -> void:
 	if obstacles_left <= 0:
 		current_level += 1
 		_save_progress()
-	_start_level()
+		_start_level()
+	else:
+		moves_left = 5
+		game_over = false
+		popup_panel.visible = false
+		_update_hud()
