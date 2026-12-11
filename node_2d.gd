@@ -138,6 +138,52 @@ func _spawn_burst(pos: Vector2, col: Color, amount: int = 8) -> void:
 		tw.tween_property(p, "rotation", randf_range(-4.0, 4.0), 0.32)
 		tw.chain().tween_callback(p.queue_free)
 
+func _fx_rocket_fly(cell: Vector2i, horizontal: bool) -> void:
+	var start_pos: Vector2 = _cell_to_pos(cell.x, cell.y) + Vector2(TILE_SIZE * 0.5, TILE_SIZE * 0.5)
+	var vp: Vector2 = get_viewport_rect().size
+	var dirs := [Vector2(-1, 0), Vector2(1, 0)] if horizontal else [Vector2(0, -1), Vector2(0, 1)]
+	for d in dirs:
+		var beam := Panel.new()
+		beam.size = Vector2(54, 14) if horizontal else Vector2(14, 54)
+		beam.position = start_pos - beam.size * 0.5
+		beam.z_index = 25
+		beam.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var st := StyleBoxFlat.new()
+		st.bg_color = Color("#fde047")
+		st.set_corner_radius_all(7)
+		st.set_border_width_all(2)
+		st.border_color = Color("#ef4444")
+		st.shadow_color = Color(0.98, 0.45, 0.08, 0.8)
+		st.shadow_size = 8
+		beam.add_theme_stylebox_override("panel", st)
+		add_child(beam)
+
+		var target: Vector2 = beam.position + d * (vp.x if horizontal else vp.y)
+		var tw := create_tween()
+		tw.tween_property(beam, "position", target, 0.24).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		tw.tween_callback(beam.queue_free)
+
+func _fx_bomb_ring(cell: Vector2i) -> void:
+	var center: Vector2 = _cell_to_pos(cell.x, cell.y) + Vector2(TILE_SIZE * 0.5, TILE_SIZE * 0.5)
+	var ring := Panel.new()
+	ring.size = Vector2(TILE_SIZE, TILE_SIZE)
+	ring.position = center - ring.size * 0.5
+	ring.pivot_offset = ring.size * 0.5
+	ring.z_index = 24
+	ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.98, 0.65, 0.10, 0.28)
+	st.set_corner_radius_all(30)
+	st.set_border_width_all(5)
+	st.border_color = Color("#fde047")
+	ring.add_theme_stylebox_override("panel", st)
+	add_child(ring)
+
+	var tw := create_tween().set_parallel(true)
+	tw.tween_property(ring, "scale", Vector2(3.4, 3.4), 0.26).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(ring, "modulate:a", 0.0, 0.26)
+	tw.chain().tween_callback(ring.queue_free)
+
 func _setup_ui() -> void:
 	var vp: Vector2 = get_viewport_rect().size
 	var bg := ColorRect.new()
@@ -212,46 +258,82 @@ func _setup_ui() -> void:
 	goal_label.add_theme_color_override("font_color", Color("#1e293b"))
 	add_child(goal_label)
 
-	var medal := Panel.new()
-	medal.size = Vector2(132, 132)
-	medal.position = Vector2((vp.x - 132) * 0.5, hud_y - 8)
-	medal.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var medal_style := StyleBoxFlat.new()
-	medal_style.bg_color = Color("#1e293b")
-	medal_style.set_corner_radius_all(66)
-	medal_style.set_border_width_all(5)
-	medal_style.border_color = Color("#fbbf24")
-	medal.add_theme_stylebox_override("panel", medal_style)
-	add_child(medal)
+	var medal_outer := Panel.new()
+	medal_outer.size = Vector2(138, 138)
+	medal_outer.position = Vector2((vp.x - 138) * 0.5, hud_y - 10)
+	medal_outer.pivot_offset = medal_outer.size * 0.5
+	medal_outer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var outer_st := StyleBoxFlat.new()
+	outer_st.bg_color = Color("#0f172a")
+	outer_st.set_corner_radius_all(69)
+	outer_st.set_border_width_all(6)
+	outer_st.border_color = Color("#fbbf24")
+	outer_st.shadow_color = Color(0.98, 0.75, 0.14, 0.45)
+	outer_st.shadow_size = 12
+	medal_outer.add_theme_stylebox_override("panel", outer_st)
+	add_child(medal_outer)
 
-	if ResourceLoader.exists("res://1.png"):
+	var clip_circle := Panel.new()
+	clip_circle.size = Vector2(122, 122)
+	clip_circle.position = Vector2(8, 8)
+	clip_circle.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
+	clip_circle.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var clip_st := StyleBoxFlat.new()
+	clip_st.bg_color = Color.WHITE
+	clip_st.set_corner_radius_all(61)
+	clip_circle.add_theme_stylebox_override("panel", clip_st)
+	medal_outer.add_child(clip_circle)
+
+	var avatar_path: String = "res://app_icon.png" if ResourceLoader.exists("res://app_icon.png") else "res://1.png"
+	if ResourceLoader.exists(avatar_path):
+		var tex: Texture2D = load(avatar_path)
 		var tex_rect := TextureRect.new()
-		var atlas := AtlasTexture.new()
-		atlas.atlas = load("res://1.png")
-		atlas.region = Rect2(200, 260, 320, 320)
-		tex_rect.texture = atlas
+		if avatar_path == "res://app_icon.png":
+			tex_rect.texture = tex
+		else:
+			var atlas := AtlasTexture.new()
+			atlas.atlas = tex
+			var side: float = min(float(tex.get_width()), float(tex.get_height())) * 0.62
+			var cx: float = (float(tex.get_width()) - side) * 0.5
+			var cy: float = (float(tex.get_height()) - side) * 0.36
+			atlas.region = Rect2(cx, cy, side, side)
+			tex_rect.texture = atlas
 		tex_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		tex_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		tex_rect.size = Vector2(104, 104)
-		tex_rect.position = Vector2(14, 10)
-		medal.add_child(tex_rect)
+		tex_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		tex_rect.size = clip_circle.size
+		clip_circle.add_child(tex_rect)
+
+	var glass := Panel.new()
+	glass.size = Vector2(90, 34)
+	glass.position = Vector2(16, 4)
+	glass.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var glass_st := StyleBoxFlat.new()
+	glass_st.bg_color = Color(1, 1, 1, 0.22)
+	glass_st.set_corner_radius_all(17)
+	glass.add_theme_stylebox_override("panel", glass_st)
+	clip_circle.add_child(glass)
 
 	var lvl_badge := Panel.new()
-	lvl_badge.size = Vector2(116, 30)
-	lvl_badge.position = Vector2(8, 104)
+	lvl_badge.size = Vector2(126, 32)
+	lvl_badge.position = Vector2(6, 108)
+	lvl_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var badge_st := StyleBoxFlat.new()
 	badge_st.bg_color = Color("#b45309")
-	badge_st.set_corner_radius_all(12)
+	badge_st.set_corner_radius_all(14)
 	badge_st.set_border_width_all(2)
 	badge_st.border_color = Color("#fde047")
+	badge_st.shadow_color = Color(0, 0, 0, 0.5)
+	badge_st.shadow_size = 4
 	lvl_badge.add_theme_stylebox_override("panel", badge_st)
-	medal.add_child(lvl_badge)
+	medal_outer.add_child(lvl_badge)
 
 	level_label = Label.new()
 	level_label.size = lvl_badge.size
 	level_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	level_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	level_label.add_theme_font_size_override("font_size", 16)
+	level_label.add_theme_color_override("font_outline_color", Color("#451a03"))
+	level_label.add_theme_constant_override("outline_size", 4)
 	lvl_badge.add_child(level_label)
 
 	_create_hud_card(Vector2(vp.x - 173, hud_y), Vector2(155, 118), "ХОДЫ", Color("#10b981"))
@@ -793,9 +875,11 @@ func _apply_active_tool(cell: Vector2i) -> void:
 	if used_tool == Tool.HAMMER:
 		to_clear[cell] = true
 	elif used_tool == Tool.ROW:
+		_fx_rocket_fly(cell, true)
 		for rx in range(COLS):
 			to_clear[Vector2i(rx, cell.y)] = true
 	elif used_tool == Tool.COL:
+		_fx_rocket_fly(cell, false)
 		for ry in range(ROWS):
 			to_clear[Vector2i(cell.x, ry)] = true
 
@@ -854,6 +938,7 @@ func _try_swap(a: Vector2i, b: Vector2i) -> void:
 		_update_hud()
 		_play_sfx("boom")
 		_shake_screen(9.0)
+		_fx_bomb_ring(b)
 		var target_color: int = pb.color_idx if pa.booster == Booster.DISCO else pa.color_idx
 		if target_color < 0:
 			target_color = randi() % COLORS.size()
@@ -889,6 +974,7 @@ func _trigger_booster_combo(a: Vector2i, b: Vector2i, type_a: int, type_b: int) 
 	var is_b_rocket: bool = (type_b == Booster.ROCKET_H or type_b == Booster.ROCKET_V)
 
 	if type_a == Booster.DISCO and type_b == Booster.DISCO:
+		_fx_bomb_ring(b)
 		for x in range(COLS):
 			for y in range(ROWS):
 				to_clear[Vector2i(x, y)] = true
@@ -903,6 +989,10 @@ func _trigger_booster_combo(a: Vector2i, b: Vector2i, type_a: int, type_b: int) 
 					to_clear[Vector2i(x, y)] = true
 	elif (is_a_rocket and type_b == Booster.BOMB) or (type_a == Booster.BOMB and is_b_rocket):
 		for offset in range(-1, 2):
+			if b.y + offset >= 0 and b.y + offset < ROWS:
+				_fx_rocket_fly(Vector2i(b.x, b.y + offset), true)
+			if b.x + offset >= 0 and b.x + offset < COLS:
+				_fx_rocket_fly(Vector2i(b.x + offset, b.y), false)
 			for rx in range(COLS):
 				if b.y + offset >= 0 and b.y + offset < ROWS:
 					to_clear[Vector2i(rx, b.y + offset)] = true
@@ -910,12 +1000,15 @@ func _trigger_booster_combo(a: Vector2i, b: Vector2i, type_a: int, type_b: int) 
 				if b.x + offset >= 0 and b.x + offset < COLS:
 					to_clear[Vector2i(b.x + offset, ry)] = true
 	elif type_a == Booster.BOMB and type_b == Booster.BOMB:
+		_fx_bomb_ring(b)
 		for dx in range(-2, 3):
 			for dy in range(-2, 3):
 				var c2 := Vector2i(b.x + dx, b.y + dy)
 				if c2.x >= 0 and c2.x < COLS and c2.y >= 0 and c2.y < ROWS:
 					to_clear[c2] = true
 	elif is_a_rocket and is_b_rocket:
+		_fx_rocket_fly(b, true)
+		_fx_rocket_fly(b, false)
 		for rx in range(COLS):
 			to_clear[Vector2i(rx, b.y)] = true
 		for ry in range(ROWS):
@@ -1044,18 +1137,21 @@ func _clear_cells_with_chain(to_clear: Dictionary, boosters_to_spawn: Array, dir
 			_shake_screen(7.0)
 		match piece.booster:
 			Booster.ROCKET_H:
+				_fx_rocket_fly(curr, true)
 				for rx in range(COLS):
 					var c2 := Vector2i(rx, curr.y)
 					if not to_clear.has(c2):
 						to_clear[c2] = true
 						queue.append(c2)
 			Booster.ROCKET_V:
+				_fx_rocket_fly(curr, false)
 				for ry in range(ROWS):
 					var c2 := Vector2i(curr.x, ry)
 					if not to_clear.has(c2):
 						to_clear[c2] = true
 						queue.append(c2)
 			Booster.BOMB:
+				_fx_bomb_ring(curr)
 				for dx in range(-1, 2):
 					for dy in range(-1, 2):
 						var c2 := Vector2i(curr.x + dx, curr.y + dy)
@@ -1063,6 +1159,7 @@ func _clear_cells_with_chain(to_clear: Dictionary, boosters_to_spawn: Array, dir
 							to_clear[c2] = true
 							queue.append(c2)
 			Booster.DISCO:
+				_fx_bomb_ring(curr)
 				var rc: int = randi() % COLORS.size()
 				for rx in range(COLS):
 					for ry in range(ROWS):
@@ -1121,32 +1218,44 @@ func _clear_cells_with_chain(to_clear: Dictionary, boosters_to_spawn: Array, dir
 			grid[bc.x][bc.y] = _create_piece(bc.x, bc.y, b.color, b.booster, 0, false)
 
 func _collapse_and_refill() -> void:
+	var moved := true
 	var tw: Tween = null
-	var has_new := false
-	for x in range(COLS):
-		var empty_y: int = ROWS - 1
-		for y in range(ROWS - 1, -1, -1):
-			var p = grid[x][y]
-			if p != null:
-				if p.is_crate or p.ice:
-					empty_y = y - 1
-				else:
-					if y != empty_y:
-						grid[x][empty_y] = p
-						grid[x][y] = null
-						if tw == null:
-							tw = create_tween().set_parallel(true)
-						tw.tween_property(p.node, "position", _cell_to_pos(x, empty_y), 0.24).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
-					empty_y -= 1
-		for y in range(empty_y, -1, -1):
-			if grid[x][y] == null:
+	while moved:
+		moved = false
+		for x in range(COLS):
+			for y in range(ROWS - 2, -1, -1):
+				var p = grid[x][y]
+				if p != null and not p.is_crate and not p.ice and grid[x][y + 1] == null:
+					grid[x][y + 1] = p
+					grid[x][y] = null
+					if tw == null:
+						tw = create_tween().set_parallel(true)
+					tw.tween_property(p.node, "position", _cell_to_pos(x, y + 1), 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+					moved = true
+		for x in range(COLS):
+			if grid[x][0] == null:
 				var c: int = randi() % COLORS.size()
-				grid[x][y] = _create_piece(x, y, c, Booster.NONE, -(empty_y - y + 2), false)
-				has_new = true
+				grid[x][0] = _create_piece(x, 0, c, Booster.NONE, -1, false)
+				moved = true
+		if not moved:
+			for y in range(ROWS - 2, -1, -1):
+				for x in range(COLS):
+					var p = grid[x][y]
+					if p != null and not p.is_crate and not p.ice:
+						var diag_dirs := [-1, 1]
+						diag_dirs.shuffle()
+						for dx in diag_dirs:
+							var nx: int = x + dx
+							if nx >= 0 and nx < COLS and grid[nx][y + 1] == null:
+								grid[nx][y + 1] = p
+								grid[x][y] = null
+								if tw == null:
+									tw = create_tween().set_parallel(true)
+								tw.tween_property(p.node, "position", _cell_to_pos(nx, y + 1), 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+								moved = true
+								break
 	if tw != null:
 		await tw.finished
-	elif has_new:
-		await get_tree().create_timer(0.30).timeout
 
 func _check_end_game() -> void:
 	if obstacles_left <= 0:
